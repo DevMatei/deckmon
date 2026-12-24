@@ -1,0 +1,19 @@
+[Unit]
+Description=deckmon agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/deckmon-agent
+Restart=on-failure
+RestartSec=3
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=32M
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

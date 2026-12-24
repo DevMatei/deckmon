@@ -1,0 +1,13 @@
+[Unit]
+Description=deckmon agent
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/deckmon-agent
+Restart=on-failure
+RestartSec=3
+Nice=10
+MemoryMax=64M
+
+[Install]
+WantedBy=default.target

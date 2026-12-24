@@ -1,0 +1,8 @@
+*.apk
+*.idsig
+*.keystore
+android/build/
+agent/deckmon-agent
+agent/deckmon-agent-amd64
+agent/deckmon-agent-arm64
+agent/deckmon-agent-armv7
