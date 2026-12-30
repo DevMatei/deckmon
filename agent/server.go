@@ -8,7 +8,6 @@ import (
 	"log"
 	"net"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -17,8 +16,6 @@ const (
 	heartbeat    = 2 * time.Second
 	writeTimeout = 10 * time.Second
 	deadPeerMs   = 15000
-
-	tcpUserTimeout = 0x12
 )
 
 var byeLine = []byte("{\"type\":\"bye\"}\n")
@@ -134,7 +131,7 @@ func dropWhenDead(conn net.Conn) {
 	}
 	if raw, err := tc.SyscallConn(); err == nil {
 		raw.Control(func(fd uintptr) {
-			syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpUserTimeout, deadPeerMs)
+			setDeadPeerTimeout(fd)
 		})
 	}
 }

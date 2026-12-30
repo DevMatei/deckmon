@@ -23,6 +23,9 @@ func main() {
 	once := flag.Bool("once", false, "print one frame to stdout and exit")
 	flag.Parse()
 	debug.SetGCPercent(40)
+	if hostCommand() {
+		return
+	}
 
 	c := newCollector(*name)
 	if *once {
@@ -34,6 +37,11 @@ func main() {
 		return
 	}
 
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	hostStart(sig)
+	defer hostStopped()
+
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", *port))
 	if err != nil {
 		log.Fatal(err)
@@ -42,7 +50,7 @@ func main() {
 
 	loadPeers()
 	srv := newServer()
-	if !*noAudio {
+	if !*noAudio && hasDesktop() {
 		audio = newPhoneAudio(srv)
 		go audio.run()
 	}
@@ -58,8 +66,6 @@ func main() {
 		go beacon(c.host, *port, *bport, stop, beaconDone)
 	}
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
 	close(stop)
 	ln.Close()

@@ -1,20 +1,14 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
 	"io"
 	"log"
 	"net"
-	"os/exec"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	sinkName   = "deckmon_phone"
 	sinkLabel  = "Phone speaker"
 	pcmChunk   = 3840
 	pcmQueue   = 15
@@ -31,8 +25,7 @@ type phoneAudio struct {
 	done   chan struct{}
 
 	mu       sync.Mutex
-	module   string
-	previous string
+	out      output
 	conn     net.Conn
 	target   *client
 	sent     map[*client]audioState
@@ -48,45 +41,8 @@ type audioState struct {
 	Selected bool   `json:"selected"`
 }
 
-type sinkInput struct {
-	Index  int  `json:"index"`
-	Sink   int  `json:"sink"`
-	Corked bool `json:"corked"`
-}
-
 func newPhoneAudio(s *server) *phoneAudio {
 	return &phoneAudio{srv: s, events: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), sent: map[*client]audioState{}}
-}
-
-func pactl(args ...string) string {
-	out, err := exec.Command("pactl", args...).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func sinkIndex(name string) int {
-	for _, l := range strings.Split(pactl("list", "short", "sinks"), "\n") {
-		if f := strings.Fields(l); len(f) > 1 && f[1] == name {
-			n, _ := strconv.Atoi(f[0])
-			return n
-		}
-	}
-	return -1
-}
-
-func sinkInputs() (in []sinkInput) {
-	json.Unmarshal([]byte(pactl("-f", "json", "list", "sink-inputs")), &in)
-	return
-}
-
-func removeSinks() {
-	for _, l := range strings.Split(pactl("list", "short", "modules"), "\n") {
-		if strings.Contains(l, "sink_name="+sinkName) {
-			pactl("unload-module", strings.Fields(l)[0])
-		}
-	}
 }
 
 func (a *phoneAudio) poke() {
@@ -98,12 +54,11 @@ func (a *phoneAudio) poke() {
 
 func (a *phoneAudio) run() {
 	defer close(a.done)
-	if _, err := exec.LookPath("pactl"); err != nil {
+	if !a.out.start() {
 		<-a.stop
 		return
 	}
-	removeSinks()
-	go a.watch()
+	go a.out.watch(a.poke)
 	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
 	for {
@@ -122,26 +77,7 @@ func (a *phoneAudio) close() {
 	<-a.done
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.module != "" {
-		pactl("unload-module", a.module)
-	}
-}
-
-func (a *phoneAudio) watch() {
-	for {
-		cmd := exec.Command("pactl", "subscribe")
-		out, err := cmd.StdoutPipe()
-		if err == nil && cmd.Start() == nil {
-			sc := bufio.NewScanner(out)
-			for sc.Scan() {
-				if strings.Contains(sc.Text(), "sink-input") || strings.Contains(sc.Text(), "on server") {
-					a.poke()
-				}
-			}
-			cmd.Wait()
-		}
-		time.Sleep(3 * time.Second)
-	}
+	a.out.remove()
 }
 
 func (a *phoneAudio) update() {
@@ -149,35 +85,19 @@ func (a *phoneAudio) update() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(clients) == 0 {
-		if a.module != "" && time.Since(a.lastSeen) > unloadWait {
-			pactl("unload-module", a.module)
-			a.module = ""
+		if a.out.present() && time.Since(a.lastSeen) > unloadWait {
+			a.out.remove()
 			log.Printf("audio: phone gone, output removed")
 		}
 		return
 	}
 	a.lastSeen = time.Now()
-	if a.module != "" && sinkIndex(sinkName) < 0 {
-		a.module = ""
+	playing, selected, ok := a.out.poll()
+	if !ok {
+		return
 	}
-	if a.module == "" {
-		a.module = pactl("load-module", "module-null-sink", "sink_name="+sinkName, "rate=48000", "channels=2",
-			`sink_properties="device.description='`+sinkLabel+`' device.icon_name='phone' monitor.channel-volumes=true"`)
-		if a.module == "" {
-			return
-		}
-		log.Printf("audio: %q output added", sinkLabel)
-	}
-
-	index := sinkIndex(sinkName)
-	for _, in := range sinkInputs() {
-		if in.Sink == index && !in.Corked {
-			a.lastUsed = time.Now()
-		}
-	}
-	def := pactl("get-default-sink")
-	if def != "" && def != sinkName {
-		a.previous = def
+	if playing {
+		a.lastUsed = time.Now()
 	}
 
 	live := map[*client]bool{}
@@ -196,7 +116,7 @@ func (a *phoneAudio) update() {
 	wanted := time.Since(a.lastUsed) < idleAfter
 	retry := wanted && a.conn == nil && time.Since(a.lastSent) > 2*time.Second
 	for _, c := range clients {
-		st := audioState{Type: "audio", Ready: true, Stream: wanted && c == a.target, Selected: def == sinkName}
+		st := audioState{Type: "audio", Ready: true, Stream: wanted && c == a.target, Selected: selected}
 		if a.sent[c] != st || retry {
 			a.sent[c] = st
 			a.lastSent = time.Now()
@@ -207,30 +127,21 @@ func (a *phoneAudio) update() {
 
 func (a *phoneAudio) choose(c *client, on bool) {
 	a.mu.Lock()
-	from, to := a.previous, sinkName
 	if on {
 		a.target = c
-	} else {
-		from, to = sinkName, a.previous
 	}
-	ready := a.module != "" && to != ""
+	change := a.out.choose(on)
 	a.mu.Unlock()
-	if !ready {
+	if change == nil {
 		return
 	}
-	pactl("set-default-sink", to)
-	src := sinkIndex(from)
-	for _, in := range sinkInputs() {
-		if in.Sink == src {
-			pactl("move-sink-input", strconv.Itoa(in.Index), to)
-		}
-	}
+	change()
 	a.poke()
 }
 
 func (a *phoneAudio) stream(conn net.Conn) {
 	a.mu.Lock()
-	if a.module == "" {
+	if !a.out.present() {
 		a.mu.Unlock()
 		return
 	}
@@ -248,20 +159,16 @@ func (a *phoneAudio) stream(conn net.Conn) {
 		a.poke()
 	}()
 
-	cmd := exec.Command("parec", "-d", sinkName+".monitor", "--raw", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=15")
-	out, err := cmd.StdoutPipe()
+	out, err := a.out.capture()
 	if err != nil {
-		return
-	}
-	if err := cmd.Start(); err != nil {
 		log.Printf("audio: %v", err)
 		return
 	}
-	defer cmd.Wait()
-	defer cmd.Process.Kill()
+	defer out.Close()
 	go func() {
 		io.Copy(io.Discard, conn)
 		conn.Close()
+		out.Close()
 	}()
 	if tc, ok := conn.(*net.TCPConn); ok {
 		tc.SetWriteBuffer(32 << 10)

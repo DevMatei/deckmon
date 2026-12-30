@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -231,25 +230,6 @@ func (c *collector) readProcs(elapsed float64) (int, []Proc, string) {
 		}
 	}
 	c.proc, c.cg = now, cg
-	src, kind := procs, "procs"
-	if len(apps) > 0 {
-		src, kind = apps, "apps"
-	}
-	list := make([]Proc, 0, len(src))
-	for _, p := range src {
-		list = append(list, *p)
-	}
-	sort.Slice(list, func(i, j int) bool {
-		if r1(list[i].CPU) != r1(list[j].CPU) {
-			return list[i].CPU > list[j].CPU
-		}
-		return list[i].Mem > list[j].Mem
-	})
-	if len(list) > 8 {
-		list = list[:8]
-	}
-	for i := range list {
-		list[i].CPU = r1(list[i].CPU)
-	}
+	list, kind := topProcs(procs, apps)
 	return n, list, kind
 }
