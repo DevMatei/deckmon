@@ -13,7 +13,7 @@ import (
 
 const proto = "DECKMON1"
 
-var skipBcast = []string{"docker", "veth", "br-", "virbr", "tun", "tap", "wg", "tailscale", "zt", "vnet", "cni", "flannel"}
+var skipBcast = []string{"docker", "veth", "br-", "virbr", "tun", "tap", "wg", "tailscale", "zt", "vnet", "cni", "flannel", "vethernet", "vmware", "virtualbox"}
 
 func bcastAddrs(port int) []*net.UDPAddr {
 	out := []*net.UDPAddr{{IP: net.IPv4bcast, Port: port}}
@@ -24,7 +24,7 @@ func bcastAddrs(port int) []*net.UDPAddr {
 		}
 		skip := false
 		for _, p := range skipBcast {
-			if strings.HasPrefix(ifc.Name, p) {
+			if strings.HasPrefix(strings.ToLower(ifc.Name), p) {
 				skip = true
 			}
 		}
